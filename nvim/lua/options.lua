@@ -13,6 +13,10 @@ end
 
 local opt = vim.opt
 
+opt.encoding = "utf-8"
+opt.fileencoding = "utf-8"
+opt.fileencodings = { "ucs-bom", "utf-8", "default", "latin1" }
+
 -- Editing and indentation (tabs by default; vim-sleuth overrides per file)
 opt.expandtab = false
 opt.tabstop = 2
