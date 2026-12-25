@@ -1,0 +1,121 @@
+local function augroup(name)
+	return vim.api.nvim_create_augroup("config_" .. name, { clear = true })
+end
+
+-- Safety net alongside Neovim 0.13's native libuv autoread file watchers
+vim.api.nvim_create_autocmd({ "FocusGained", "TermClose", "TermLeave" }, {
+	group = augroup("checktime"),
+	callback = function()
+		if vim.o.buftype ~= "nofile" and vim.fn.getcmdwintype() == "" then
+			vim.cmd("checktime")
+		end
+	end,
+})
+
+-- Briefly highlight yanked text (vim.hl.hl_op replaces deprecated vim.hl.on_yank in 0.13)
+vim.api.nvim_create_autocmd("TextYankPost", {
+	group = augroup("highlight_yank"),
+	callback = function()
+		vim.hl.hl_op()
+	end,
+})
+
+-- Equalize splits across tabs when the terminal window is resized
+vim.api.nvim_create_autocmd("VimResized", {
+	group = augroup("resize_splits"),
+	callback = function()
+		local current_tab = vim.fn.tabpagenr()
+		vim.cmd("tabdo wincmd =")
+		vim.cmd("tabnext " .. current_tab)
+	end,
+})
+
+-- Restore the last cursor position when reopening a buffer
+vim.api.nvim_create_autocmd("BufReadPost", {
+	group = augroup("last_loc"),
+	callback = function(ev)
+		local exclude = { "gitcommit" }
+		local buf = ev.buf
+		if vim.tbl_contains(exclude, vim.bo[buf].filetype) or vim.b[buf].last_loc then
+			return
+		end
+		vim.b[buf].last_loc = true
+		local mark = vim.api.nvim_buf_get_mark(buf, '"')
+		local lcount = vim.api.nvim_buf_line_count(buf)
+		if mark[1] > 0 and mark[1] <= lcount then
+			pcall(vim.api.nvim_win_set_cursor, 0, mark)
+		end
+	end,
+})
+
+-- Wrap lines and enable spellchecking for real prose files (skip LSP hover/preview floats)
+vim.api.nvim_create_autocmd("FileType", {
+	group = augroup("wrap_spell"),
+	pattern = { "gitcommit", "markdown" },
+	callback = function(ev)
+		if vim.bo[ev.buf].buftype ~= "" or vim.api.nvim_win_get_config(0).relative ~= "" then
+			return
+		end
+		vim.opt_local.wrap = true
+		vim.opt_local.spell = true
+	end,
+})
+
+-- Show raw markdown syntax in real files, while preserving conceallevel=2 (concealed code fences)
+-- inside LSP hover/preview floats
+vim.api.nvim_create_autocmd("FileType", {
+	group = augroup("markdown_conceal"),
+	pattern = "markdown",
+	callback = function(ev)
+		if vim.bo[ev.buf].buftype ~= "" or vim.api.nvim_win_get_config(0).relative ~= "" then
+			return
+		end
+		vim.opt_local.conceallevel = 0
+	end,
+})
+
+-- Remove stray "n:>" comment continuation so nested lines don't insert ">" in web filetypes
+vim.api.nvim_create_autocmd("FileType", {
+	group = augroup("web_comments"),
+	pattern = { "css", "scss", "less", "vue", "html" },
+	callback = function(ev)
+		vim.bo[ev.buf].comments = vim.bo[ev.buf].comments:gsub("n:>,?", "")
+	end,
+})
+
+-- Keep native autocompletion out of prompts and snacks input/picker windows
+vim.api.nvim_create_autocmd({ "BufEnter", "FileType" }, {
+	group = augroup("disable_prompt_autocomplete"),
+	callback = function(ev)
+		local ft = vim.bo[ev.buf].filetype
+		if vim.bo[ev.buf].buftype == "prompt" or ft == "snacks_input" or ft == "snacks_picker_input" then
+			vim.bo[ev.buf].autocomplete = false
+		end
+	end,
+})
+
+-- Delete leftover empty temp ShaDa files (https://github.com/neovim/neovim/issues/8587)
+vim.api.nvim_create_autocmd("VimLeavePre", {
+	group = augroup("cleanup_shada_temp"),
+	callback = function()
+		local shada_dir = vim.fs.joinpath(vim.fn.stdpath("data"), "shada")
+		if not vim.uv.fs_stat(shada_dir) then
+			return
+		end
+		local status = 0
+		for _, f in ipairs(vim.fn.globpath(shada_dir, "*tmp*", false, true)) do
+			local stat = vim.uv.fs_stat(f)
+			if stat and stat.type == "file" and vim.tbl_isempty(vim.fn.readfile(f)) then
+				status = status + vim.fn.delete(f)
+			end
+		end
+		if status ~= 0 then
+			vim.notify("Could not delete empty temporary ShaDa files.", vim.log.levels.ERROR)
+			-- Guard getchar() so headless exits never hang waiting for input
+			if #vim.api.nvim_list_uis() > 0 then
+				vim.fn.getchar()
+			end
+		end
+	end,
+	desc = "Delete empty temp ShaDa files",
+})
