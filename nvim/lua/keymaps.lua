@@ -103,10 +103,13 @@ end, { desc = "Trigger LSP completion" })
 
 map("i", "<CR>", function()
 	if vim.fn.pumvisible() == 1 and vim.fn.complete_info({ "selected" }).selected ~= -1 then
-		return "<C-y>"
+		return vim.api.nvim_replace_termcodes("<C-y>", true, true, true)
 	end
-	return "<CR>"
-end, { expr = true, desc = "Accept selected completion or newline" })
+	if _G.MiniPairs then
+		return _G.MiniPairs.cr()
+	end
+	return vim.api.nvim_replace_termcodes("<CR>", true, true, true)
+end, { expr = true, replace_keycodes = false, desc = "Accept selected completion or MiniPairs newline" })
 
 -- Manual formatting (also runs SQL formatting, which is skipped on save)
 map({ "n", "v" }, "<leader>cf", function()

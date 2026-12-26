@@ -104,8 +104,152 @@ local disable_formatting = {
 	astro = true,
 }
 
+local wrapped_hover_clients = {}
+
+local function is_empty_unocss_hover(result)
+	if not result or not result.contents then
+		return false
+	end
+	local raw = type(result.contents) == "table" and result.contents.value or result.contents
+	if type(raw) ~= "string" then
+		return false
+	end
+	local stripped = raw:gsub("^%s*```[%w_-]*%s*", ""):gsub("%s*```%s*$", "")
+	return vim.trim(stripped) == "@layer utilities;"
+end
+
+local function dedupe_repeated_hover_docs(text)
+	local last_fence_end
+	local search_from = 1
+	while true do
+		local s, e = text:find("```", search_from, true)
+		if not s then
+			break
+		end
+		last_fence_end = e
+		search_from = e + 1
+	end
+	local prefix, body = "", text
+	if last_fence_end then
+		prefix = text:sub(1, last_fence_end)
+		body = text:sub(last_fence_end + 1)
+	end
+	local leading_ws, trimmed = body:match("^(%s*)(.*)$")
+	trimmed = trimmed:gsub("%s+$", "")
+	if trimmed == "" then
+		return text
+	end
+	local lines = vim.split(trimmed, "\n", { plain = true })
+	for split = 1, #lines - 1 do
+		if lines[split] ~= "" then
+			local first_trim = vim.trim(table.concat(lines, "\n", 1, split))
+			local rest_trim = vim.trim(table.concat(lines, "\n", split + 1))
+			if first_trim ~= "" and rest_trim ~= "" then
+				local matches_all = true
+				local pos = 1
+				while pos <= #rest_trim do
+					local ns = rest_trim:find("%S", pos)
+					if not ns then
+						break
+					end
+					if rest_trim:sub(ns, ns + #first_trim - 1) ~= first_trim then
+						matches_all = false
+						break
+					end
+					pos = ns + #first_trim
+				end
+				if matches_all and pos > #first_trim then
+					return prefix .. leading_ws .. first_trim
+				end
+			end
+		end
+	end
+	return text
+end
+
+local function normalize_vtsls_hover(result)
+	if not result or not result.contents then
+		return result
+	end
+	if type(result.contents) == "string" then
+		result.contents = dedupe_repeated_hover_docs(result.contents)
+	elseif type(result.contents) == "table" and type(result.contents.value) == "string" then
+		result.contents.value = dedupe_repeated_hover_docs(result.contents.value)
+	end
+	return result
+end
+
+local function wrap_hover_filter(client)
+	if wrapped_hover_clients[client.id] then
+		return
+	end
+	if client.name ~= "unocss" and client.name ~= "vtsls" then
+		return
+	end
+	wrapped_hover_clients[client.id] = true
+	local orig_request = client.request
+	client.request = function(self, method, params, handler, bufnr)
+		if method == "textDocument/hover" and type(handler) == "function" then
+			local orig_handler = handler
+			handler = function(err, result, ctx, config)
+				if not err and result then
+					if self.name == "unocss" and is_empty_unocss_hover(result) then
+						result = nil
+					elseif self.name == "vtsls" then
+						result = normalize_vtsls_hover(result)
+					end
+				end
+				return orig_handler(err, result, ctx, config)
+			end
+		end
+		return orig_request(self, method, params, handler, bufnr)
+	end
+end
+
+-- vtsls emits optional-chaining edits on nullable receivers with filterText ".?.prop"
+-- and insertText "?.prop", which breaks prefix filtering after typing "."; expose ".prop"
+-- for matching and upgrade "." to "?." on accept
+local function convert_completion_item(item)
+	if type(item.filterText) == "string" and vim.startswith(item.filterText, ".?.") and item.label then
+		return { word = "." .. item.label }
+	end
+	return {}
+end
+
+local lsp_attach_group = vim.api.nvim_create_augroup("config_lsp_attach", { clear = true })
+
+vim.api.nvim_create_autocmd("CompleteDone", {
+	group = lsp_attach_group,
+	callback = function()
+		if vim.v.event.reason ~= "accept" then
+			return
+		end
+		local completed = vim.v.completed_item
+		local lsp_item = vim.tbl_get(completed, "user_data", "nvim", "lsp", "completion_item")
+		if
+			not lsp_item
+			or type(lsp_item.insertText) ~= "string"
+			or not vim.startswith(lsp_item.insertText, "?.")
+			or type(lsp_item.label) ~= "string"
+			or completed.word ~= "." .. lsp_item.label
+		then
+			return
+		end
+		local bufnr = vim.api.nvim_get_current_buf()
+		local row, col = unpack(vim.api.nvim_win_get_cursor(0))
+		local dot_col = col - #lsp_item.label - 1
+		if dot_col < 0 then
+			return
+		end
+		local before = vim.api.nvim_buf_get_text(bufnr, row - 1, math.max(0, dot_col - 1), row - 1, dot_col + 1, {})[1]
+		if before == "." or (before and before:sub(-1) == "." and before:sub(1, 1) ~= "?") then
+			vim.api.nvim_buf_set_text(bufnr, row - 1, dot_col, row - 1, dot_col + 1, { "?." })
+		end
+	end,
+})
+
 vim.api.nvim_create_autocmd("LspAttach", {
-	group = vim.api.nvim_create_augroup("config_lsp_attach", { clear = true }),
+	group = lsp_attach_group,
 	callback = function(ev)
 		local client = vim.lsp.get_client_by_id(ev.data.client_id)
 		local buf = ev.buf
@@ -120,9 +264,14 @@ vim.api.nvim_create_autocmd("LspAttach", {
 			client.settings.yaml.format.enable = false
 		end
 
+		wrap_hover_filter(client)
+
 		-- Enable native 0.12/0.13 LSP completion with trigger-character autotrigger
 		if client:supports_method("textDocument/completion", buf) then
-			vim.lsp.completion.enable(true, client.id, buf, { autotrigger = true })
+			vim.lsp.completion.enable(true, client.id, buf, {
+				autotrigger = true,
+				convert = convert_completion_item,
+			})
 			vim.bo[buf].complete = "o,.,w,b,u"
 		end
 

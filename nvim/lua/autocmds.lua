@@ -94,6 +94,46 @@ vim.api.nvim_create_autocmd({ "BufEnter", "FileType" }, {
 	end,
 })
 
+-- Auto-select the first completion menu item without inserting text into the buffer
+-- (native 'autocomplete' otherwise forces noselect unless "preinsert" inserts inline text)
+do
+	local group = augroup("autocomplete_select_first")
+	local last_key = nil
+
+	vim.api.nvim_create_autocmd("CompleteChanged", {
+		group = group,
+		callback = function()
+			local info = vim.fn.complete_info({ "selected", "pum_visible", "items" })
+			if info.pum_visible ~= 1 or info.selected ~= -1 or #info.items == 0 then
+				return
+			end
+			local pos = vim.api.nvim_win_get_cursor(0)
+			local first = info.items[1] and info.items[1].word or ""
+			local key = pos[1] .. ":" .. pos[2] .. ":" .. #info.items .. ":" .. first
+			if last_key == key then
+				return
+			end
+			last_key = key
+			vim.schedule(function()
+				if not vim.startswith(vim.api.nvim_get_mode().mode, "i") then
+					return
+				end
+				local current = vim.fn.complete_info({ "selected", "pum_visible", "items" })
+				if current.pum_visible == 1 and current.selected == -1 and #current.items > 0 then
+					vim.api.nvim_select_popupmenu_item(0, false, false, {})
+				end
+			end)
+		end,
+	})
+
+	vim.api.nvim_create_autocmd({ "CompleteDone", "InsertLeave" }, {
+		group = group,
+		callback = function()
+			last_key = nil
+		end,
+	})
+end
+
 -- Delete leftover empty temp ShaDa files (https://github.com/neovim/neovim/issues/8587)
 vim.api.nvim_create_autocmd("VimLeavePre", {
 	group = augroup("cleanup_shada_temp"),

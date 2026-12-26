@@ -74,7 +74,9 @@ vim.o.showcmdloc = "statusline" -- keep pending key counts visible via %S when c
 vim.o.autoread = true -- uses native 0.13 libuv file watchers to reload external changes
 
 -- Native autocompletion; LSP omnifunc ("o") is prepended buffer-locally on LspAttach
+-- First menu item is auto-selected without inserting text via CompleteChanged in autocmds.lua
+-- ("fuzzy" is omitted so buffer words don't outrank exact LSP prefix matches like console.log)
 vim.o.autocomplete = true
-vim.o.completeopt = "menu,menuone,noselect,fuzzy,popup"
+vim.o.completeopt = "menu,menuone,noselect,popup"
 vim.o.complete = ".,w,b,u"
 vim.o.pumheight = 12

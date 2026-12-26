@@ -52,7 +52,7 @@ return {
 			autoUseWorkspaceTsdk = true,
 			experimental = {
 				completion = {
-					enableServerSideFuzzyMatch = true,
+					enableServerSideFuzzyMatch = false,
 				},
 			},
 			tsserver = {
