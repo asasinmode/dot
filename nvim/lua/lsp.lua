@@ -106,16 +106,199 @@ local disable_formatting = {
 
 local wrapped_hover_clients = {}
 
-local function is_empty_unocss_hover(result)
+local function skip_css_atom(css, i)
+	local c = css:sub(i, i)
+	local len = #css
+	if c == "/" and css:sub(i + 1, i + 1) == "*" then
+		local close = css:find("*/", i + 2, true)
+		return close and (close + 2) or (len + 1)
+	elseif c == '"' or c == "'" then
+		local quote = c
+		i = i + 1
+		while i <= len do
+			local ch = css:sub(i, i)
+			if ch == "\\" then
+				i = i + 2
+			elseif ch == quote then
+				return i + 1
+			else
+				i = i + 1
+			end
+		end
+		return len + 1
+	end
+	return nil
+end
+
+local function extract_last_css_layer(css)
+	local len = #css
+	local i = 1
+	local last_body
+	local last_end
+	while i <= len do
+		local next_i = skip_css_atom(css, i)
+		if next_i then
+			i = next_i
+		elseif css:sub(i, i + 5) == "@layer" then
+			local after = css:sub(i + 6, i + 6)
+			if after:match("[%s{]") then
+				local j = i + 6
+				while j <= len do
+					local next_j = skip_css_atom(css, j)
+					local ch = css:sub(j, j)
+					if next_j then
+						j = next_j
+					elseif ch == ";" then
+						i = j + 1
+						break
+					elseif ch == "{" then
+						local body_start = j + 1
+						local depth = 1
+						local k = body_start
+						while k <= len and depth > 0 do
+							local next_k = skip_css_atom(css, k)
+							local bch = css:sub(k, k)
+							if next_k then
+								k = next_k
+							elseif bch == "{" then
+								depth = depth + 1
+								k = k + 1
+							elseif bch == "}" then
+								depth = depth - 1
+								if depth == 0 then
+									last_body = css:sub(body_start, k - 1)
+									last_end = k
+								end
+								k = k + 1
+							else
+								k = k + 1
+							end
+						end
+						i = k
+						break
+					else
+						j = j + 1
+					end
+				end
+				if j > len then
+					break
+				end
+			else
+				i = i + 6
+			end
+		else
+			i = i + 1
+		end
+	end
+	if last_body then
+		local trailing = css:sub(last_end + 1):gsub("/%*.-%*/", "")
+		if vim.trim(trailing) == "" then
+			return last_body
+		end
+	end
+	return css
+end
+
+local function format_css_declaration(text)
+	local trimmed = vim.trim(text)
+	if trimmed == "" then
+		return nil
+	end
+	local prop, val = trimmed:match("^([%w_%-]+)%s*:%s*(.+)$")
+	if prop and val then
+		return prop .. ": " .. val
+	end
+	return trimmed
+end
+
+local function format_css_block(css)
+	local out = {}
+	local len = #css
+	local i = 1
+	local seg_start = 1
+	local depth = 0
+	local paren_depth = 0
+	while i <= len do
+		local next_i = skip_css_atom(css, i)
+		if next_i then
+			i = next_i
+		else
+			local ch = css:sub(i, i)
+			if ch == "(" then
+				paren_depth = paren_depth + 1
+				i = i + 1
+			elseif ch == ")" then
+				if paren_depth > 0 then
+					paren_depth = paren_depth - 1
+				end
+				i = i + 1
+			elseif paren_depth == 0 and ch == "{" then
+				local header = vim.trim(css:sub(seg_start, i - 1))
+				local indent = string.rep("  ", depth)
+				if header ~= "" then
+					table.insert(out, indent .. header .. " {")
+				else
+					table.insert(out, indent .. "{")
+				end
+				depth = depth + 1
+				i = i + 1
+				seg_start = i
+			elseif paren_depth == 0 and ch == ";" then
+				local decl = format_css_declaration(css:sub(seg_start, i - 1))
+				if decl then
+					table.insert(out, string.rep("  ", depth) .. decl .. ";")
+				end
+				i = i + 1
+				seg_start = i
+			elseif paren_depth == 0 and ch == "}" then
+				local tail = format_css_declaration(css:sub(seg_start, i - 1))
+				if tail then
+					table.insert(out, string.rep("  ", depth) .. tail)
+				end
+				if depth > 0 then
+					depth = depth - 1
+				end
+				table.insert(out, string.rep("  ", depth) .. "}")
+				i = i + 1
+				seg_start = i
+			else
+				i = i + 1
+			end
+		end
+	end
+	local rest = format_css_declaration(css:sub(seg_start))
+	if rest then
+		table.insert(out, string.rep("  ", depth) .. rest)
+	end
+	return table.concat(out, "\n")
+end
+
+local function normalize_unocss_hover(result)
 	if not result or not result.contents then
-		return false
+		return nil
 	end
-	local raw = type(result.contents) == "table" and result.contents.value or result.contents
+	local is_table = type(result.contents) == "table"
+	local raw = is_table and result.contents.value or result.contents
 	if type(raw) ~= "string" then
-		return false
+		return result
 	end
-	local stripped = raw:gsub("^%s*```[%w_-]*%s*", ""):gsub("%s*```%s*$", "")
-	return vim.trim(stripped) == "@layer utilities;"
+	local lang, body = raw:match("^%s*```([%w_-]*)[ \t]*\r?\n?(.-)\r?\n?%s*```%s*$")
+	local css = body or raw
+	css = extract_last_css_layer(css)
+	css = css:gsub("/%*%s*layer:.-%*/", "")
+	css = css:gsub("@layer%s+[^;{]*;", "")
+	css = vim.trim(css)
+	if css == "" then
+		return nil
+	end
+	css = format_css_block(css)
+	local formatted = lang and string.format("```%s\n%s\n```", lang, css) or css
+	if is_table then
+		result.contents.value = formatted
+	else
+		result.contents = formatted
+	end
+	return result
 end
 
 local function dedupe_repeated_hover_docs(text)
@@ -193,8 +376,8 @@ local function wrap_hover_filter(client)
 			local orig_handler = handler
 			handler = function(err, result, ctx, config)
 				if not err and result then
-					if self.name == "unocss" and is_empty_unocss_hover(result) then
-						result = nil
+					if self.name == "unocss" then
+						result = normalize_unocss_hover(result)
 					elseif self.name == "vtsls" then
 						result = normalize_vtsls_hover(result)
 					end
