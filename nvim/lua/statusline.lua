@@ -195,11 +195,6 @@ function M.render()
 
 	left[#left + 1] = "%#StlPillEdge#%#StatusLine#"
 
-	local diag = vim.diagnostic.status()
-	if diag ~= "" then
-		left[#left + 1] = " " .. diag .. "%#StatusLine#"
-	end
-
 	-- Transparent hints before the right bubble
 	local hints = {}
 
