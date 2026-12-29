@@ -134,6 +134,75 @@ do
 	})
 end
 
+-- Remove the initial empty buffer (e.g. left behind by snacks explorer on `nvim .`) once a real file buffer is opened
+do
+	local function is_empty_unnamed_buf(buf)
+		if not vim.api.nvim_buf_is_valid(buf) then
+			return false
+		end
+		local bo = vim.bo[buf]
+		if not bo.buflisted or bo.buftype ~= "" or bo.modified then
+			return false
+		end
+		if vim.api.nvim_buf_get_name(buf) ~= "" or vim.api.nvim_buf_line_count(buf) > 1 then
+			return false
+		end
+		local first = vim.api.nvim_buf_get_lines(buf, 0, 1, false)[1]
+		return first == nil or first == ""
+	end
+
+	local group = augroup("drop_initial_empty_buf")
+	vim.api.nvim_create_autocmd("VimEnter", {
+		group = group,
+		once = true,
+		callback = function()
+			local listed = vim.tbl_filter(function(b)
+				return vim.bo[b].buflisted and vim.bo[b].buftype == ""
+			end, vim.api.nvim_list_bufs())
+			if #listed ~= 1 or not is_empty_unnamed_buf(listed[1]) then
+				return
+			end
+			local initial_buf = listed[1]
+			local watcher
+			watcher = vim.api.nvim_create_autocmd("BufEnter", {
+				group = group,
+				callback = function(ev)
+					if not vim.api.nvim_buf_is_valid(initial_buf) or not vim.bo[initial_buf].buflisted then
+						vim.api.nvim_del_autocmd(watcher)
+						return
+					end
+					if ev.buf == initial_buf then
+						return
+					end
+					local bo = vim.bo[ev.buf]
+					if not bo.buflisted or bo.buftype ~= "" or vim.api.nvim_buf_get_name(ev.buf) == "" then
+						return
+					end
+					if not is_empty_unnamed_buf(initial_buf) then
+						vim.api.nvim_del_autocmd(watcher)
+						return
+					end
+					local opened_buf = ev.buf
+					vim.schedule(function()
+						if not vim.api.nvim_buf_is_valid(initial_buf) or not is_empty_unnamed_buf(initial_buf) then
+							pcall(vim.api.nvim_del_autocmd, watcher)
+							return
+						end
+						if #vim.fn.win_findbuf(initial_buf) > 0 then
+							return
+						end
+						if not vim.api.nvim_buf_is_valid(opened_buf) or not vim.bo[opened_buf].buflisted then
+							return
+						end
+						pcall(vim.api.nvim_buf_delete, initial_buf, { force = false })
+						pcall(vim.api.nvim_del_autocmd, watcher)
+					end)
+				end,
+			})
+		end,
+	})
+end
+
 -- Delete leftover empty temp ShaDa files (https://github.com/neovim/neovim/issues/8587)
 vim.api.nvim_create_autocmd("VimLeavePre", {
 	group = augroup("cleanup_shada_temp"),
